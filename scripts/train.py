@@ -1,0 +1,38 @@
+"""Step 3: train one cell.
+
+    python scripts/train.py --config configs/qwen3_4b.yaml --cell D --seed 0
+    python scripts/train.py --config configs/qwen3_4b.yaml --cell B --seed 1 \
+        --override train.divergence=jsd train.jsd_beta=0.5
+
+Output: runs/<run_name>/<cell>_seed<seed>/{config.json, metrics.jsonl, checkpoint-*/, final/}
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from opsd_ablation.config import load_config  # noqa: E402
+from opsd_ablation.trainer import train  # noqa: E402
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--cell", required=True, choices=list("ABCDE"))
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--override", nargs="*", default=[])
+    ap.add_argument("--output_dir", default=None)
+    args = ap.parse_args()
+    cfg = load_config(args.config, args.override)
+
+    out = args.output_dir or str(
+        Path(cfg["train"].get("output_root", "runs")) / cfg.get("run_name", "run") / f"{args.cell}_seed{args.seed}"
+    )
+    print(f"cell {args.cell} seed {args.seed} -> {out}", flush=True)
+    train(cfg, args.cell, args.seed, out)
+
+
+if __name__ == "__main__":
+    main()

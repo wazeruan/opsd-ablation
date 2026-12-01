@@ -1,0 +1,6 @@
+# Optional: closer to the OPSD 4B non-thinking script, including its per-element
+# divergence clipping. Applies to B and D alike, so the comparison stays clean.
+inherit: qwen3_4b.yaml
+run_name: qwen3_4b_opsdclip
+train:
+  elem_clip: 1.0e-6

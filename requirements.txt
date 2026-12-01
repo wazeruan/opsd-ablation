@@ -1,0 +1,11 @@
+torch>=2.4
+transformers>=4.56
+peft>=0.13
+vllm>=0.8          # rewrites and evaluation only; training uses plain transformers
+huggingface_hub
+pandas
+pyarrow
+pyyaml
+numpy
+math-verify[antlr4_13_2]
+pytest

@@ -1,0 +1,74 @@
+# Shared settings for every cell. Model-specific files inherit from this one.
+# Defaults follow the OPSD repo's non-thinking Qwen3-4B script where it makes sense
+# (scripts/run_opsd_4b_nonthink.sh): LoRA r64/a128 on all projections, lr 5e-6,
+# grad-norm clip 0.1, fixed (frozen) teacher, forward KL (beta=0), 1024-token rollouts,
+# rollout sampling T=1.1 / top-p 0.95 / top-k 20.
+
+run_name: base
+
+model:
+  path: assets/models/Qwen3-4B
+  dtype: bfloat16
+  attn_implementation: sdpa        # flash_attention_2 if installed
+  enable_thinking: false           # same chat template for student, teacher, and eval
+
+lora:
+  r: 64
+  alpha: 128
+  dropout: 0.0                     # keeps the live teacher deterministic
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+
+data:
+  opsd_dir: assets/data/Openthoughts_math_30k_opsd
+  eval_dir: assets/data
+  num_problems: 8000
+  max_reference_tokens: 1024       # reference is also cell E's SFT target, so it must fit
+  max_response_tokens: 1024        # same token budget for traces (A, B, E) and rollouts (C, D)
+  problems_file: data/problems.jsonl
+  train_file: data/train.jsonl     # problems_file + rewrites (written by rewrite_traces.py)
+  seed: 0
+
+rewrite:                           # cells A/B traces: the teacher prompt, sampled once
+  n_samples: 4
+  temperature: 1.1                 # same sampling as on-policy rollouts
+  top_p: 0.95
+  top_k: 20
+  max_model_len: 8192
+  gpu_memory_utilization: 0.9
+  seed: 0
+
+train:
+  max_steps: 200
+  problems_per_step: 32            # OPSD 4B: 4 GPUs x 4 per device x 2 accumulation
+  rollout_batch_size: 16
+  max_response_tokens: 1024
+  rollout_temperature: 1.1
+  rollout_top_p: 0.95
+  rollout_top_k: 20
+  lr: 5.0e-6
+  scheduler: constant              # cosine | constant
+  warmup_steps: 0
+  weight_decay: 0.0
+  max_grad_norm: 0.1
+  teacher_mode: frozen             # frozen = initial model (OPSD --fixed_teacher) | live
+  divergence: forward_kl           # forward_kl | reverse_kl | jsd  (same for B and D)
+  jsd_beta: 0.5
+  kd_temperature: 1.0
+  elem_clip: null                  # OPSD clips each vocab term (1e-6 for 4B non-thinking); null = off
+  loss_chunk_size: 512
+  gradient_checkpointing: true
+  data_seed: 0                     # problem order; keep fixed across cells
+  save_every: 50
+  log_every: 1
+  output_root: runs
+
+eval:
+  benchmarks: [math500, aime24, aime25]
+  n_samples: {math500: 4, aime24: 16, aime25: 16}
+  temperature: 0.7                 # Qwen3 non-thinking recommendation
+  top_p: 0.8
+  top_k: 20
+  max_tokens: 4096
+  max_model_len: 8192
+  gpu_memory_utilization: 0.9
+  seed: 0

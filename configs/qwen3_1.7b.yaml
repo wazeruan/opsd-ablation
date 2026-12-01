@@ -1,0 +1,7 @@
+inherit: base.yaml
+run_name: qwen3_1.7b
+model:
+  path: assets/models/Qwen3-1.7B
+data:
+  problems_file: data/qwen3_1.7b/problems.jsonl
+  train_file: data/qwen3_1.7b/train.jsonl
