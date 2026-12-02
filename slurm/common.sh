@@ -37,6 +37,8 @@ setup_env() {
     export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1
     export TOKENIZERS_PARALLELISM=false PYTHONUNBUFFERED=1
     export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+    # vLLM's engine core is a subprocess; fork fails once CUDA is initialized in the parent.
+    export VLLM_WORKER_MULTIPROC_METHOD=spawn
     read -r -a OVERRIDE_ARGS <<< "${OVERRIDES:-}"
 
     trap 'rc=$?; set_status FAILED "exit=$rc line=$LINENO"; exit $rc' ERR
