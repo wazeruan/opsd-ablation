@@ -72,7 +72,7 @@ def main() -> None:
     model.eval()
     prompt, resp = [10, 11, 12, 13], [20, 21, 22]
     with torch.no_grad():
-        full = model(input_ids=torch.tensor([prompt + resp])).logits[0]
+        full = model(input_ids=torch.tensor([prompt + resp], device=device)).logits[0]
         sliced = response_logits(model, prompt, resp, device)
     assert sliced.shape[0] == len(resp)
     assert torch.allclose(sliced, full[len(prompt) - 1 : len(prompt) - 1 + len(resp)])
@@ -91,7 +91,7 @@ def main() -> None:
     with torch.no_grad():
         base = model.get_base_model()
         with model.disable_adapter():
-            ref = base(input_ids=torch.tensor([prompt + resp])).logits[0][len(prompt) - 1 : len(prompt) + 2]
+            ref = base(input_ids=torch.tensor([prompt + resp], device=device)).logits[0][len(prompt) - 1 : len(prompt) + 2]
     assert torch.allclose(frozen, ref)
     print("alignment + teacher checks passed")
 
@@ -143,8 +143,10 @@ def main() -> None:
         a = [json.loads(ln) for ln in open(straight / "metrics.jsonl")]
         b = [json.loads(ln) for ln in open(split / "metrics.jsonl")]
         assert [r["step"] for r in b] == [1, 2, 3, 4], [r["step"] for r in b]
+        # CPU fp32 is bit-reproducible; CUDA bf16 kernels can differ in the last bits.
+        tol = 1e-5 if device.type == "cpu" else 1e-2 * max(1e-3, abs(a[-1]["loss"]))
         for ra, rb in zip(a, b):
-            assert abs(ra["loss"] - rb["loss"]) < 1e-5, (cell, ra, rb)
+            assert abs(ra["loss"] - rb["loss"]) <= tol, (cell, ra, rb, tol)
         assert not (split / "state").exists() and (split / "final" / "adapter_config.json").exists()
         try:
             train(rcfg, cell, 0, split)
