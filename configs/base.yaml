@@ -11,6 +11,10 @@ model:
   dtype: bfloat16
   attn_implementation: sdpa        # flash_attention_2 if installed
   enable_thinking: false           # same chat template for student, teacher, and eval
+  # vLLM attention backend for rewrite and eval (null = vLLM's choice). On Nibi the wheelhouse
+  # vLLM 0.25 picks FlashAttention 3, which decodes ~10x slower than TRITON_ATTN (295 vs 2840
+  # tok/s on an H100 3g.40gb slice); its FlashAttention 2 fails with an unsupported-PTX error.
+  vllm_attention_backend: TRITON_ATTN
 
 lora:
   r: 64

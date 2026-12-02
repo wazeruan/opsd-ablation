@@ -68,6 +68,7 @@ def main() -> None:
     llm = LLM(
         model=cfg["model"]["path"],
         dtype=cfg["model"].get("dtype", "bfloat16"),
+        attention_config={"backend": b} if (b := cfg["model"].get("vllm_attention_backend")) else None,
         enable_lora=bool(adapters),
         max_lora_rank=cfg["lora"]["r"],
         gpu_memory_utilization=ecfg.get("gpu_memory_utilization", 0.9),

@@ -44,6 +44,7 @@ def main() -> None:
     llm = LLM(
         model=cfg["model"]["path"],
         dtype=cfg["model"].get("dtype", "bfloat16"),
+        attention_config={"backend": b} if (b := cfg["model"].get("vllm_attention_backend")) else None,
         gpu_memory_utilization=rcfg.get("gpu_memory_utilization", 0.9),
         max_model_len=rcfg.get("max_model_len", 8192),
         seed=rcfg.get("seed", 0),
