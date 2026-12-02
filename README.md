@@ -62,28 +62,44 @@ git clone https://github.com/wazeruan/opsd-ablation.git && cd opsd-ablation
 python -m venv ~/venvs/opsd && source ~/venvs/opsd/bin/activate
 pip install -r requirements.txt
 python scripts/download_assets.py --model Qwen/Qwen3-4B --model Qwen/Qwen3-1.7B   # needs internet
-python -m pytest -q tests/ && python tests/smoke_test.py                           # CPU, ~1 min
+python -m pytest -q tests/test_losses.py && python tests/smoke_test.py            # CPU, ~1 min
 ```
 
-On Alliance (Compute Canada) clusters, run the download on a login node: compute nodes are offline,
-and `slurm/env.sh` sets the Hugging Face offline flags. Edit `slurm/env.sh` for your modules and
-venv path. If vLLM is not available as a wheel on your cluster, install it in the venv from PyPI.
+On Alliance (Compute Canada) clusters, download on a login node (jobs run with the Hugging Face
+offline flags) and let each job build its venv in `$SLURM_TMPDIR` from the Alliance wheelhouse
+(`module load StdEnv/2023 python/3.12 arrow`; every requirement, including vLLM, has a wheel there):
+
+```bash
+module load StdEnv/2023 python/3.12
+virtualenv --no-download .venv-login && .venv-login/bin/pip install --no-index huggingface_hub
+HF_HOME=$PWD/.cache/huggingface HF_HUB_DISABLE_XET=1 .venv-login/bin/python scripts/download_assets.py --model Qwen/Qwen3-4B
+```
 
 ## Run on a SLURM cluster
 
-```bash
-ACCOUNT=def-yoursupervisor CONFIG=configs/qwen3_4b.yaml bash slurm/submit_all.sh
-```
-
-This submits rewrite → a 15-task training array (5 cells × 3 seeds, 1 GPU each) → evaluation, chained
-with `afterok` dependencies. Subsets:
+`slurm/submit.sh` is the only entry point. It requires `--account`, claims a fresh run directory
+(`runs/<run_name>`, then `-001`, ...), writes timestamped logs to `logs/`, a `receipt.tsv` and atomic
+status files (`SUBMITTED`, `STARTED`, `SUCCEEDED` / `FAILED` / `PREEMPTED`) under the run directory.
 
 ```bash
-sbatch --account=def-x --array=0-4 slurm/02_train.sbatch                # seed 0 only
-sbatch --account=def-x --array=2,3,7,8,12,13 slurm/02_train.sbatch      # C and D, 3 seeds
-EXTRA_OVERRIDES="train.divergence=jsd" sbatch --account=def-x slurm/02_train.sbatch
-CKPT=checkpoint-100 sbatch --account=def-x slurm/03_eval.sbatch         # evaluate an earlier checkpoint
+slurm/submit.sh submit --account def-x --pipeline smoke     # ~1 h pilot of every stage on an H100 MIG slice
+slurm/submit.sh submit --account def-x                      # rewrite -> 15 training tasks -> eval (afterok)
+slurm/submit.sh status  --run-dir runs/qwen3_4b             # squeue/sacct per job + status files
+slurm/submit.sh logs    --run-dir runs/qwen3_4b
+slurm/submit.sh results --run-dir runs/qwen3_4b
+slurm/submit.sh --help
 ```
+
+Each job checks the GPU, CUDA and BF16 before writing `STARTED`. Training tasks get `SIGUSR1` 10 minutes
+before their 24 h limit, save `<run>/<cell>_seed<k>/state/` and exit 75 (`PREEMPTED`); continue them with
+
+```bash
+slurm/submit.sh submit --account def-x --pipeline train --run-dir runs/qwen3_4b --resume --array 2,3
+```
+
+A non-finite loss or gradient stops a run with exit 3; start a new run directory rather than resuming it.
+Subsets and variants: `--array 0-4` (seed 0 only), `--array 2,3,7,8,12,13` (C and D),
+`--override train.divergence=jsd`, `--config configs/qwen3_1.7b.yaml`.
 
 ## Run on one multi-GPU server (no SLURM)
 

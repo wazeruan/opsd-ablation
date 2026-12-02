@@ -104,6 +104,66 @@ def main() -> None:
         assert (out / "final" / "adapter_config.json").exists()
         print(f"cell {cell}: ok  loss={[round(r['loss'], 4) for r in logs]}  resp_len={logs[-1]['resp_len']}")
 
+    # 4) Resume: 4 uninterrupted steps must match 3 steps + SIGUSR1 stop + --resume for step 4.
+    import signal
+
+    import opsd_ablation.trainer as T
+
+    rcfg = load_config(root / "configs" / "base.yaml", overrides + ["train.max_steps=4"])
+    pps = rcfg["train"]["problems_per_step"]
+    orig_resp_logits = T.response_logits
+    for cell in "AD":
+        straight = work / "resume" / f"{cell}_straight"
+        train(rcfg, cell, 0, straight)
+
+        # A makes one response_logits call per problem, D two (teacher + student).
+        # Raise SIGUSR1 at the first call of step 3: the trainer finishes step 3, saves, stops.
+        calls = {"n": 0}
+        trigger = 2 * pps * (2 if cell == "D" else 1) + 1
+
+        def counting(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == trigger:
+                signal.raise_signal(signal.SIGUSR1)
+            return orig_resp_logits(*a, **k)
+
+        split = work / "resume" / f"{cell}_split"
+        T.response_logits = counting
+        try:
+            train(rcfg, cell, 0, split)
+            raise AssertionError("expected Preempted")
+        except T.Preempted:
+            pass
+        finally:
+            T.response_logits = orig_resp_logits
+        n_lines = len(open(split / "metrics.jsonl").readlines())
+        assert (split / "state" / "trainer_state.pt").exists() and n_lines == 3, n_lines
+
+        train(rcfg, cell, 0, split, resume=True)
+        a = [json.loads(ln) for ln in open(straight / "metrics.jsonl")]
+        b = [json.loads(ln) for ln in open(split / "metrics.jsonl")]
+        assert [r["step"] for r in b] == [1, 2, 3, 4], [r["step"] for r in b]
+        for ra, rb in zip(a, b):
+            assert abs(ra["loss"] - rb["loss"]) < 1e-5, (cell, ra, rb)
+        assert not (split / "state").exists() and (split / "final" / "adapter_config.json").exists()
+        try:
+            train(rcfg, cell, 0, split)
+            raise AssertionError("expected FileExistsError when reusing a run directory")
+        except FileExistsError:
+            pass
+        print(f"resume {cell}: ok (step-4 loss matches an uninterrupted run)")
+
+    # 5) A non-finite loss must stop the run.
+    orig_hard_ce = T.hard_ce
+    T.hard_ce = lambda *a, **k: orig_hard_ce(*a, **k) * float("nan")
+    try:
+        train(rcfg, "A", 0, work / "nan_run")
+        raise AssertionError("expected NonFiniteError")
+    except T.NonFiniteError:
+        print("nan guard: ok")
+    finally:
+        T.hard_ce = orig_hard_ce
+
     shutil.rmtree(work)
     print("smoke test passed")
 

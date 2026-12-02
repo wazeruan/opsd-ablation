@@ -1,19 +1,30 @@
 #!/bin/bash
 #SBATCH --job-name=opsd-eval
-#SBATCH --account=def-CHANGEME
-#SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
+#SBATCH --gpus=h100:1
+#SBATCH --cpus-per-task=14
+#SBATCH --mem=128G
 #SBATCH --time=12:00:00
-#SBATCH --output=logs/%x-%j.out
-
 # Steps 4-5: evaluate the base model and every final adapter, then summarize.
-source slurm/env.sh   # before 'set -u': module/venv scripts may use unset variables
-set -euo pipefail
-CONFIG=${CONFIG:-configs/qwen3_4b.yaml}
-RUN_NAME=$(python -c "import sys; sys.path.insert(0,'src'); from opsd_ablation.config import load_config; print(load_config('$CONFIG')['run_name'])")
-RUNS_DIR=runs/$RUN_NAME
-CKPT=${CKPT:-final}
+# EXPECT_RUNS (default 15) is how many <cell>_seed<k>/final adapters must exist.
+set -Eeuo pipefail
+STAGE=eval
+source slurm/common.sh
+setup_env
 
-python scripts/evaluate.py --config "$CONFIG" --runs_dir "$RUNS_DIR" --checkpoint_name "$CKPT" --include_base
-python scripts/summarize.py "$RUNS_DIR/eval_$CKPT.jsonl" | tee "$RUNS_DIR/summary_$CKPT.md"
+CKPT=${CKPT:-final}
+n=$(find "$RUN_DIR" -mindepth 3 -maxdepth 3 -path "*_seed*/$CKPT/adapter_config.json" | wc -l)
+(( n == ${EXPECT_RUNS:-15} )) || { echo "found $n $CKPT adapters, expected ${EXPECT_RUNS:-15}" >&2; exit 2; }
+[[ ! -e "$RUN_DIR/eval_$CKPT.jsonl" ]] || { echo "$RUN_DIR/eval_$CKPT.jsonl exists; not appending" >&2; exit 2; }
+preflight_gpu
+
+python scripts/evaluate.py --config "$CONFIG" --runs_dir "$RUN_DIR" --checkpoint_name "$CKPT" --include_base \
+    --override "${OVERRIDE_ARGS[@]}"
+python - "$RUN_DIR/eval_$CKPT.jsonl" <<'PY'
+import json, math, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+vals = [v for r in rows for b in r.values() if isinstance(b, dict) for v in b.values()]
+assert vals and all(math.isfinite(v) for v in vals), "non-finite eval metric"
+print(f"{len(rows)} targets evaluated, all metrics finite")
+PY
+python scripts/summarize.py "$RUN_DIR/eval_$CKPT.jsonl" | tee "$RUN_DIR/summary_$CKPT.md"
+set_status SUCCEEDED "targets=$((n + 1))"

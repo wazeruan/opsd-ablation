@@ -33,14 +33,14 @@ def main() -> None:
     for model_id in args.model or ["Qwen/Qwen3-4B"]:
         dest = out / "models" / model_id.split("/")[-1]
         print(f"model {model_id} -> {dest}")
-        snapshot_download(model_id, local_dir=dest,
+        snapshot_download(model_id, local_dir=dest, max_workers=1,
                           allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja"])
 
     if not args.skip_data:
         for name, (repo, patterns) in DATASETS.items():
             dest = out / "data" / name
             print(f"dataset {repo} -> {dest}")
-            snapshot_download(repo, repo_type="dataset", local_dir=dest, allow_patterns=patterns)
+            snapshot_download(repo, repo_type="dataset", local_dir=dest, allow_patterns=patterns, max_workers=1)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ def main() -> None:
     ap.add_argument("--checkpoint_name", default="final")
     ap.add_argument("--include_base", action="store_true")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--limit", type=int, default=None, help="first N problems per benchmark (pilot runs)")
     args = ap.parse_args()
     cfg = load_config(args.config, args.override)
     ecfg = cfg["eval"]
@@ -73,7 +74,7 @@ def main() -> None:
         max_model_len=ecfg.get("max_model_len", 8192),
         seed=ecfg.get("seed", 0),
     )
-    benchmarks = {b: load_benchmark(b, cfg["data"]["eval_dir"]) for b in ecfg["benchmarks"]}
+    benchmarks = {b: load_benchmark(b, cfg["data"]["eval_dir"])[: args.limit] for b in ecfg["benchmarks"]}
 
     out_path = Path(args.out or os.path.join(args.runs_dir or "runs", f"eval_{args.checkpoint_name}.jsonl"))
     out_path.parent.mkdir(parents=True, exist_ok=True)

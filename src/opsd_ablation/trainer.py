@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import math
 import random
+import shutil
+import signal
 import time
 from pathlib import Path
 
@@ -90,23 +92,95 @@ def generate_rollouts(model, tok, prompts_ids: list[list[int]], tcfg: dict, eos_
     return out_responses
 
 
-def train(cfg: dict, cell: str, seed: int, out_dir: str | Path) -> None:
+class NonFiniteError(RuntimeError):
+    """Loss or gradient norm became NaN/Inf; the run must not continue."""
+
+
+class Preempted(RuntimeError):
+    """SIGUSR1/SIGTERM arrived (time limit near); state was saved for --resume."""
+
+
+STATE_DIR = "state"  # adapter + optimizer/scheduler/RNG, for --resume
+
+
+def _rng_state() -> dict:
+    st = {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state()}
+    if torch.cuda.is_available():
+        st["cuda"] = torch.cuda.get_rng_state_all()
+    return st
+
+
+def _set_rng_state(st: dict) -> None:
+    random.setstate(st["python"])
+    np.random.set_state(st["numpy"])
+    torch.set_rng_state(st["torch"])
+    if "cuda" in st and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(st["cuda"])
+
+
+def _atomic_save_dir(target: Path, write_fn) -> None:
+    """Write a directory via temp-then-rename so a crash never leaves a half-written one."""
+    tmp = target.with_name(target.name + ".tmp")
+    old = target.with_name(target.name + ".old")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    write_fn(tmp)
+    if target.exists():
+        shutil.rmtree(old, ignore_errors=True)
+        target.rename(old)
+    tmp.rename(target)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def save_state(out_dir: Path, model, opt, sched, step: int) -> None:
+    def write(d: Path) -> None:
+        model.save_pretrained(d)
+        torch.save({"step": step, "opt": opt.state_dict(), "sched": sched.state_dict(), "rng": _rng_state()},
+                   d / "trainer_state.pt")
+
+    _atomic_save_dir(out_dir / STATE_DIR, write)
+
+
+def _comparable(cfg: dict) -> str:
+    return json.dumps(cfg, sort_keys=True, default=str)
+
+
+def train(cfg: dict, cell: str, seed: int, out_dir: str | Path, resume: bool = False) -> None:
+    """Train one cell. With resume=True, continue from <out_dir>/state (same config required)."""
     if cell not in CELLS:
         raise ValueError(f"cell must be one of {list(CELLS)}")
     spec = CELLS[cell]
     tcfg = cfg["train"]
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with open(out_dir / "config.json", "w") as f:
-        json.dump({"cell": cell, "seed": seed, **cfg}, f, indent=2)
+    record_cfg = {"cell": cell, "seed": seed, **cfg}
+    state_dir = out_dir / STATE_DIR
+
+    if resume:
+        if not (state_dir / "trainer_state.pt").exists():
+            raise FileNotFoundError(f"--resume: no checkpoint at {state_dir}")
+        saved = json.loads((out_dir / "config.json").read_text())
+        if _comparable(saved) != _comparable(record_cfg):
+            raise ValueError(f"--resume: config differs from {out_dir / 'config.json'}")
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if (out_dir / "metrics.jsonl").exists() or state_dir.exists():
+            raise FileExistsError(f"{out_dir} already holds a run; use a fresh directory or --resume")
+        with open(out_dir / "config.json", "w") as f:
+            json.dump(record_cfg, f, indent=2)
 
     set_seed(seed)
     device = pick_device()
     tok = load_tokenizer(cfg["model"]["path"])
-    model = load_policy(cfg, device)
+    model = load_policy(cfg, device, adapter_path=str(state_dir) if resume else None)
     model.train()
     eos_ids = _eos_ids(model, tok)
     think = cfg["model"].get("enable_thinking", False)
+
+    # Record configured vs effective precision (base weights and LoRA weights can differ).
+    base_dt = {str(p.dtype) for n, p in model.named_parameters() if "lora_" not in n}
+    lora_dt = {str(p.dtype) for n, p in model.named_parameters() if "lora_" in n}
+    print(json.dumps({"precision": {"configured": cfg["model"].get("dtype"), "base_params": sorted(base_dt),
+                                    "lora_params": sorted(lora_dt), "device": str(device)}}), flush=True)
 
     rows = read_jsonl(cfg["data"]["train_file"])
     if spec["traces"] == "rewrite":
@@ -120,6 +194,30 @@ def train(cfg: dict, cell: str, seed: int, out_dir: str | Path) -> None:
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, _lr_lambda(tcfg.get("scheduler", "cosine"), tcfg.get("warmup_steps", 0), tcfg["max_steps"])
     )
+
+    start_step = 0
+    if resume:
+        st = torch.load(state_dir / "trainer_state.pt", map_location="cpu", weights_only=False)
+        opt.load_state_dict(st["opt"])
+        sched.load_state_dict(st["sched"])
+        _set_rng_state(st["rng"])
+        start_step = st["step"]
+        for _ in range(start_step * tcfg["problems_per_step"]):  # same problem order as an uninterrupted run
+            next(stream)
+        # Drop metric lines written after the checkpoint so steps are not duplicated.
+        mpath = out_dir / "metrics.jsonl"
+        if mpath.exists():
+            kept = [ln for ln in mpath.read_text().splitlines() if ln.strip() and json.loads(ln)["step"] <= start_step]
+            mpath.write_text("".join(ln + "\n" for ln in kept))
+        print(json.dumps({"resumed_from_step": start_step}), flush=True)
+
+    stop = {"sig": None}
+
+    def _on_signal(signum, _frame):
+        stop["sig"] = signum
+
+    for sig in (signal.SIGUSR1, signal.SIGTERM):
+        signal.signal(sig, _on_signal)
 
     prompt_cache: dict[str, tuple[list[int], list[int]]] = {}
 
@@ -135,7 +233,7 @@ def train(cfg: dict, cell: str, seed: int, out_dir: str | Path) -> None:
     log_f = open(out_dir / "metrics.jsonl", "a")
     t0 = time.time()
 
-    for step in range(tcfg["max_steps"]):
+    for step in range(start_step, tcfg["max_steps"]):
         batch = [next(stream) for _ in range(tcfg["problems_per_step"])]
         stats: dict = {}
 
@@ -188,20 +286,31 @@ def train(cfg: dict, cell: str, seed: int, out_dir: str | Path) -> None:
                 del t_logits
 
         grad_norm = torch.nn.utils.clip_grad_norm_(params, tcfg.get("max_grad_norm", 1.0))
-        opt.step()
-        sched.step()
-
         record = {
             "step": step + 1, "loss": loss_total, "n_tokens": n_tokens,
             "grad_norm": float(grad_norm), "lr": sched.get_last_lr()[0],
             "elapsed_s": round(time.time() - t0, 1), **stats,
         }
+        if not (math.isfinite(loss_total) and math.isfinite(float(grad_norm))):
+            log_f.write(json.dumps({**record, "nonfinite": True}) + "\n")
+            log_f.close()
+            raise NonFiniteError(f"non-finite loss/grad at step {step + 1}: {record}")
+        opt.step()
+        sched.step()
+        record["lr"] = sched.get_last_lr()[0]
+
         log_f.write(json.dumps(record) + "\n")
         log_f.flush()
         if (step + 1) % tcfg.get("log_every", 1) == 0:
             print(json.dumps(record), flush=True)
         if tcfg.get("save_every") and (step + 1) % tcfg["save_every"] == 0:
             model.save_pretrained(out_dir / f"checkpoint-{step + 1}")
+            save_state(out_dir, model, opt, sched, step + 1)
+        if stop["sig"] is not None and step + 1 < tcfg["max_steps"]:
+            save_state(out_dir, model, opt, sched, step + 1)
+            log_f.close()
+            raise Preempted(f"signal {stop['sig']} after step {step + 1}; state saved to {state_dir}")
 
-    model.save_pretrained(out_dir / "final")
+    _atomic_save_dir(out_dir / "final", model.save_pretrained)
     log_f.close()
+    shutil.rmtree(state_dir, ignore_errors=True)  # finished: final/ supersedes the resume state
