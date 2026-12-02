@@ -39,6 +39,8 @@ setup_env() {
     export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
     # vLLM's engine core is a subprocess; fork fails once CUDA is initialized in the parent.
     export VLLM_WORKER_MULTIPROC_METHOD=spawn
+    # FlashInfer's sampler JIT-compiles with nvcc, which compute nodes lack; use vLLM's PyTorch sampler.
+    export VLLM_USE_FLASHINFER_SAMPLER=0
     read -r -a OVERRIDE_ARGS <<< "${OVERRIDES:-}"
 
     trap 'rc=$?; set_status FAILED "exit=$rc line=$LINENO"; exit $rc' ERR
