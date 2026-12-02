@@ -5,7 +5,8 @@
 # relative to the repo root. Required env (set by submit.sh): RUN_DIR, CONFIG.
 # Optional: OVERRIDES (space-separated key=value config overrides), MODULES, PYVER.
 
-MODULES_DEFAULT="StdEnv/2023 python/${PYVER:-3.12} arrow"
+# vLLM needs OpenCV, which the Alliance wheelhouse provides only through this module.
+MODULES_DEFAULT="StdEnv/2023 python/${PYVER:-3.12} arrow gcc opencv/4.14.0"
 
 load_modules() {
     # Module scripts may reference unset variables, so relax -u while loading.

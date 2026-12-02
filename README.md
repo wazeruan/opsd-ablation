@@ -67,7 +67,7 @@ python -m pytest -q tests/test_losses.py && python tests/smoke_test.py          
 
 On Alliance (Compute Canada) clusters, download on a login node (jobs run with the Hugging Face
 offline flags) and let each job build its venv in `$SLURM_TMPDIR` from the Alliance wheelhouse
-(`module load StdEnv/2023 python/3.12 arrow`; every requirement, including vLLM, has a wheel there):
+(`module load StdEnv/2023 python/3.12 arrow gcc opencv/4.14.0`; every requirement, including vLLM, has a wheel there, and vLLM's OpenCV dependency comes from the module):
 
 ```bash
 module load StdEnv/2023 python/3.12
