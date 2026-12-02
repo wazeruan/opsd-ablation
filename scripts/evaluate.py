@@ -85,8 +85,8 @@ def main() -> None:
             k = ecfg["n_samples"][bname]
             sp = SamplingParams(
                 n=k, temperature=ecfg["temperature"], top_p=ecfg["top_p"],
-                top_k=ecfg.get("top_k", -1), max_tokens=ecfg["max_tokens"], seed=ecfg.get("seed", 0),
-            )
+                top_k=ecfg.get("top_k", -1), max_tokens=ecfg["max_tokens"],
+            )  # no per-request seed (slow in vLLM V1); LLM(seed=...) seeds the engine
             prompts = [student_prompt(tok, r["problem"], think) for r in rows]
             outs = llm.generate(prompts, sp, lora_request=lora)
             per_problem = [[is_correct(c.text, r["answer"]) for c in o.outputs] for r, o in zip(rows, outs)]

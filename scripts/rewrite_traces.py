@@ -54,7 +54,8 @@ def main() -> None:
         top_p=rcfg.get("top_p", 1.0),
         top_k=rcfg.get("top_k", -1) or -1,
         max_tokens=dcfg["max_response_tokens"] - 1,  # leave room for EOS in training
-        seed=rcfg.get("seed", 0),
+        # No per-request seed: vLLM V1 samples seeded requests one by one (~1 tok/s per sequence
+        # on an H100). LLM(seed=...) above already seeds the engine.
     )
     outputs = llm.generate(prompts, sp)
 
